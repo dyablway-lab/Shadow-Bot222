@@ -18,8 +18,6 @@ const config = {
 const PORT = process.env.PORT || 3000;
 http.createServer((req, res) => res.end("ok")).listen(PORT);
 
-const appState = JSON.parse(fs.readFileSync("appState.json", "utf8"));
-
 function loadData() {
   try {
     return JSON.parse(fs.readFileSync("data.json", "utf8"));
@@ -57,69 +55,112 @@ function trackMsg(threadID, msgID) {
   if (botSentMessages[threadID].length > 60) botSentMessages[threadID].shift();
 }
 
-ws3.login({ appState }, (err, api) => {
-  if (err) return console.log("خطأ في تسجيل الدخول:", err);
+let retryDelay = 5000;
 
-  const BOT_ID = api.getCurrentUserID();
-  console.log("✅ يعمل | ID:", BOT_ID);
+function startBot() {
+  let appState;
+  try {
+    appState = JSON.parse(fs.readFileSync("appState.json", "utf8"));
+  } catch (e) {
+    console.log("❌ فشل قراءة appState.json:", e.message);
+    return;
+  }
 
-  const _origSend = api.sendMessage.bind(api);
-  api.sendMessage = (msg, threadID, cb) => {
-    if (typeof cb === "function") {
-      return _origSend(msg, threadID, (e2, info) => {
-        if (!e2 && info?.messageID) trackMsg(threadID, info.messageID);
-        cb(e2, info);
-      });
-    }
-    const p = _origSend(msg, threadID);
-    if (p && typeof p.then === "function") {
-      return p.then(info => {
-        if (info?.messageID) trackMsg(threadID, info.messageID);
-        return info;
-      });
-    }
-    return p;
-  };
-
-  const hostingInfo = { platform: os.platform(), arch: os.arch(), node: process.version };
-
-  api.listenMqtt((err, event) => {
-    if (err || !event) return;
-
-    for (const e in events) {
-      try { events[e](api, event, config, loadData, saveData, automicTimers, BOT_ID, startTime); } catch {}
+  ws3.login({ appState }, (err, api) => {
+    if (err) {
+      console.log("خطأ في تسجيل الدخول:", err.message || err);
+      console.log(`⏳ إعادة المحاولة بعد ${retryDelay / 1000}ث...`);
+      setTimeout(() => {
+        retryDelay = Math.min(retryDelay * 2, 60000);
+        startBot();
+      }, retryDelay);
+      return;
     }
 
-    if (!event.body) return;
+    retryDelay = 5000; // reset on success
 
-    const data = loadData();
-    const admins = data.admins || [];
-    const isAllowed = config.DEV_IDS.includes(event.senderID);
-    if (!isAllowed) return;
+    const BOT_ID = api.getCurrentUserID();
+    console.log("✅ يعمل | ID:", BOT_ID);
 
-    const PREFIX = data.prefix || "!";
-    const body = event.body.trim();
-    let cmd = null, args = [];
-
-    if (body.startsWith(PREFIX)) {
-      args = body.slice(PREFIX.length).trim().split(" ");
-      cmd = args[0].toLowerCase();
-    } else if (data.freePrefix) {
-      args = body.trim().split(" ");
-      cmd = args[0].toLowerCase();
-    }
-
-    if (!cmd || !commands[cmd]) return;
-
+    // حفظ appState المحدّث
     try {
-      const result = commands[cmd](
-        api, event, args, startTime,
-        loadData, saveData, automicTimers,
-        config, hostingInfo, botSentMessages, BOT_ID
-      );
-      if (result?.catch) result.catch(e => console.log("خطأ:", e.message));
-    } catch (e) {
-      console.log("خطأ:", e.message);
-    }
+      if (api.getAppState) {
+        const newState = api.getAppState();
+        if (newState) fs.writeFileSync("appState.json", JSON.stringify(newState, null, 4));
+      }
+    } catch {}
+
+    const _origSend = api.sendMessage.bind(api);
+    api.sendMessage = (msg, threadID, cb) => {
+      if (typeof cb === "function") {
+        return _origSend(msg, threadID, (e2, info) => {
+          if (!e2 && info?.messageID) trackMsg(threadID, info.messageID);
+          cb(e2, info);
+        });
+      }
+      const p = _origSend(msg, threadID);
+      if (p && typeof p.then === "function") {
+        return p.then(info => {
+          if (info?.messageID) trackMsg(threadID, info.messageID);
+          return info;
+        });
+      }
+      return p;
+    };
+
+    const hostingInfo = { platform: os.platform(), arch: os.arch(), node: process.version };
+
+    api.listenMqtt((err, event) => {
+      if (err) {
+        console.log("⚠️ انقطع الاتصال، جاري إعادة الاتصال...");
+        // وقف كل المؤقتات
+        for (const key in automicTimers) {
+          clearInterval(automicTimers[key]);
+          delete automicTimers[key];
+        }
+        setTimeout(startBot, 5000);
+        return;
+      }
+
+      if (!event) return;
+
+      for (const e in events) {
+        try { events[e](api, event, config, loadData, saveData, automicTimers, BOT_ID, startTime); } catch {}
+      }
+
+      if (!event.body) return;
+
+      const data = loadData();
+      const admins = data.admins || [];
+      const isAllowed = config.DEV_IDS.includes(event.senderID) || admins.includes(event.senderID);
+      if (!isAllowed) return;
+
+      const PREFIX = data.prefix || "!";
+      const body = event.body.trim();
+      let cmd = null, args = [];
+
+      if (body.startsWith(PREFIX)) {
+        args = body.slice(PREFIX.length).trim().split(" ");
+        cmd = args[0].toLowerCase();
+      } else if (data.freePrefix) {
+        args = body.trim().split(" ");
+        cmd = args[0].toLowerCase();
+      }
+
+      if (!cmd || !commands[cmd]) return;
+
+      try {
+        const result = commands[cmd](
+          api, event, args, startTime,
+          loadData, saveData, automicTimers,
+          config, hostingInfo, botSentMessages, BOT_ID
+        );
+        if (result?.catch) result.catch(e => console.log("خطأ:", e.message));
+      } catch (e) {
+        console.log("خطأ:", e.message);
+      }
+    });
   });
-});
+}
+
+startBot();

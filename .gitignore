@@ -1,0 +1,5 @@
+node_modules/
+appState.json
+attached_assets/
+.cache/
+*.log

@@ -2,10 +2,10 @@ module.exports = async (api, event, args, startTime, loadData, saveData, automic
   const threadID = event.threadID;
   const botID = BOT_ID || api.getCurrentUserID();
 
-  // Collect tracked IDs
+  // جمع الرسائل المتتبعة
   const tracked = [...(botSentMessages[threadID] || [])].reverse();
 
-  // Try to fetch history to find older bot messages
+  // محاولة جلب السجل
   let historyIDs = [];
   try {
     const history = await api.getThreadHistory(threadID, 100, null);
@@ -15,7 +15,7 @@ module.exports = async (api, event, args, startTime, loadData, saveData, automic
       .reverse();
   } catch {}
 
-  // Merge (tracked first = newest, then history fills gaps)
+  // دمج (بدون تكرار)
   const seen = new Set();
   const toDelete = [];
   for (const id of [...tracked, ...historyIDs]) {
@@ -25,13 +25,12 @@ module.exports = async (api, event, args, startTime, loadData, saveData, automic
     }
   }
 
-  if (toDelete.length === 0) return;
+  if (toDelete.length === 0) return api.sendMessage("📭 لا توجد رسائل لحذفها.", threadID);
 
   for (const msgID of toDelete) {
     try { await api.unsendMessage(msgID); } catch {}
     await new Promise(r => setTimeout(r, 300));
   }
 
-  // Clear tracked list
   botSentMessages[threadID] = [];
 };

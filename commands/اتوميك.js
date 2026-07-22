@@ -6,16 +6,17 @@ module.exports = (api, event, args, startTime, loadData, saveData, automicTimers
     if (automicTimers[threadID]) {
       clearInterval(automicTimers[threadID]);
       delete automicTimers[threadID];
+      api.sendMessage("⛔ تم إيقاف الاتوميك.", threadID);
     }
     return;
   }
 
-  if (automicTimers[threadID]) return;
+  if (automicTimers[threadID]) return api.sendMessage("⚡ الاتوميك شغال بالفعل.", threadID);
 
   const msg = data.selectedMessage;
-  if (!msg) return api.sendMessage("ما في رسالة محفوظة.", threadID);
+  if (!msg) return api.sendMessage("❌ ما في رسالة محددة. استخدم: !حفظ تشغيل [رقم]", threadID);
 
-  api.sendMessage("جاري القصف الذري", threadID);
+  api.sendMessage("⚡ جاري القصف الذري", threadID);
 
   automicTimers[threadID] = setInterval(() => {
     const current = loadData().selectedMessage;
@@ -25,6 +26,5 @@ module.exports = (api, event, args, startTime, loadData, saveData, automicTimers
       return;
     }
     api.sendMessage(current, threadID);
-    setTimeout(() => api.sendMessage(current, threadID), 3000);
   }, 15000);
 };
