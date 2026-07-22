@@ -55,14 +55,21 @@ function trackMsg(threadID, msgID) {
   if (botSentMessages[threadID].length > 60) botSentMessages[threadID].shift();
 }
 
+// --- منع الجلستين المزدوجة ---
+let botActive = false;
 let retryDelay = 5000;
 
 function startBot() {
+  // منع تشغيل جلسة ثانية إذا الأولى ما تزال حية
+  if (botActive) return;
+  botActive = true;
+
   let appState;
   try {
     appState = JSON.parse(fs.readFileSync("appState.json", "utf8"));
   } catch (e) {
     console.log("❌ فشل قراءة appState.json:", e.message);
+    botActive = false;
     return;
   }
 
@@ -70,6 +77,7 @@ function startBot() {
     if (err) {
       console.log("خطأ في تسجيل الدخول:", err.message || err);
       console.log(`⏳ إعادة المحاولة بعد ${retryDelay / 1000}ث...`);
+      botActive = false;
       setTimeout(() => {
         retryDelay = Math.min(retryDelay * 2, 60000);
         startBot();
@@ -77,8 +85,7 @@ function startBot() {
       return;
     }
 
-    retryDelay = 5000; // reset on success
-
+    retryDelay = 5000;
     const BOT_ID = api.getCurrentUserID();
     console.log("✅ يعمل | ID:", BOT_ID);
 
@@ -112,13 +119,16 @@ function startBot() {
 
     api.listenMqtt((err, event) => {
       if (err) {
-        console.log("⚠️ انقطع الاتصال، جاري إعادة الاتصال...");
-        // وقف كل المؤقتات
-        for (const key in automicTimers) {
-          clearInterval(automicTimers[key]);
-          delete automicTimers[key];
+        // فقط أعد الاتصال إذا لم يكن هناك إعادة اتصال جارية
+        if (botActive) {
+          console.log("⚠️ انقطع الاتصال، جاري إعادة الاتصال...");
+          botActive = false;
+          for (const key in automicTimers) {
+            clearInterval(automicTimers[key]);
+            delete automicTimers[key];
+          }
+          setTimeout(startBot, 5000);
         }
-        setTimeout(startBot, 5000);
         return;
       }
 
@@ -132,7 +142,9 @@ function startBot() {
 
       const data = loadData();
       const admins = data.admins || [];
-      const isAllowed = config.DEV_IDS.includes(event.senderID) || admins.includes(event.senderID);
+      // تحويل senderID لنص لمقارنة صحيحة مع DEV_IDS
+      const senderID = String(event.senderID);
+      const isAllowed = config.DEV_IDS.includes(senderID) || admins.includes(senderID);
       if (!isAllowed) return;
 
       const PREFIX = data.prefix || "!";
