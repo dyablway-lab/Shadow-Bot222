@@ -55,45 +55,59 @@ function trackMsg(threadID, msgID) {
   if (botSentMessages[threadID].length > 60) botSentMessages[threadID].shift();
 }
 
-// --- منع الجلستين المزدوجة ---
-let botActive = false;
-let retryDelay = 5000;
-
+// ── تحميل وحفظ appState ────────────────────────────────────────
 function loadAppState() {
-  // Railway / أي استضافة: ضع محتوى appState.json كاملاً في متغير APPSTATE
   if (process.env.APPSTATE) {
-    try {
-      return JSON.parse(process.env.APPSTATE);
-    } catch (e) {
-      console.log("❌ خطأ في قراءة متغير APPSTATE:", e.message);
-    }
+    try { return JSON.parse(process.env.APPSTATE); } catch {}
   }
-  // Replit: يقرأ من الملف مباشرة
   try {
     return JSON.parse(fs.readFileSync("appState.json", "utf8"));
-  } catch (e) {
-    console.log("❌ فشل قراءة appState.json:", e.message);
+  } catch {
     return null;
   }
 }
 
+function saveAppState(api) {
+  try {
+    if (!api?.getAppState) return;
+    const state = api.getAppState();
+    if (!state) return;
+    fs.writeFileSync("appState.json", JSON.stringify(state, null, 2));
+  } catch {}
+}
+
+// ── منع الجلستين المزدوجة ──────────────────────────────────────
+let botActive = false;
+let retryDelay = 5000;
+let loginFailCount = 0;
+const MAX_LOGIN_FAILS = 5; // بعد 5 محاولات فاشلة يتوقف
+
 function startBot() {
-  // منع تشغيل جلسة ثانية إذا الأولى ما تزال حية
   if (botActive) return;
   botActive = true;
 
   const appState = loadAppState();
   if (!appState) {
     botActive = false;
-    console.log("⚠️ على Railway: أضف متغير APPSTATE بمحتوى appState.json");
+    console.log("❌ لا يوجد appState. على Railway: أضف متغير APPSTATE.");
     return;
   }
 
   ws3.login({ appState }, (err, api) => {
     if (err) {
-      console.log("خطأ في تسجيل الدخول:", err.message || err);
-      console.log(`⏳ إعادة المحاولة بعد ${retryDelay / 1000}ث...`);
       botActive = false;
+      loginFailCount++;
+      const msg = err.message || String(err);
+      console.log(`❌ فشل تسجيل الدخول (${loginFailCount}/${MAX_LOGIN_FAILS}):`, msg);
+
+      // إذا الجلسة منتهية نهائياً — لا فائدة من إعادة المحاولة
+      const sessionDead = msg.includes("retrieving userID") || msg.includes("login");
+      if (sessionDead && loginFailCount >= MAX_LOGIN_FAILS) {
+        console.log("⛔ الجلسة منتهية. ارفع appState جديد.");
+        return; // توقف كلياً
+      }
+
+      console.log(`⏳ إعادة المحاولة بعد ${retryDelay / 1000}ث...`);
       setTimeout(() => {
         retryDelay = Math.min(retryDelay * 2, 60000);
         startBot();
@@ -101,18 +115,22 @@ function startBot() {
       return;
     }
 
+    // نجح الاتصال
+    loginFailCount = 0;
     retryDelay = 5000;
     const BOT_ID = api.getCurrentUserID();
     console.log("✅ يعمل | ID:", BOT_ID);
 
-    // حفظ appState المحدّث
-    try {
-      if (api.getAppState) {
-        const newState = api.getAppState();
-        if (newState) fs.writeFileSync("appState.json", JSON.stringify(newState, null, 4));
-      }
-    } catch {}
+    // حفظ أول مرة
+    saveAppState(api);
 
+    // ── تجديد appState تلقائياً كل 20 دقيقة ──────────────────
+    const saveTimer = setInterval(() => {
+      saveAppState(api);
+      console.log("💾 تم تجديد appState.");
+    }, 20 * 60 * 1000);
+
+    // ── تغليف sendMessage لتتبع الرسائل ───────────────────────
     const _origSend = api.sendMessage.bind(api);
     api.sendMessage = (msg, threadID, cb) => {
       if (typeof cb === "function") {
@@ -122,12 +140,7 @@ function startBot() {
         });
       }
       const p = _origSend(msg, threadID);
-      if (p && typeof p.then === "function") {
-        return p.then(info => {
-          if (info?.messageID) trackMsg(threadID, info.messageID);
-          return info;
-        });
-      }
+      if (p?.then) return p.then(info => { if (info?.messageID) trackMsg(threadID, info.messageID); return info; });
       return p;
     };
 
@@ -135,10 +148,10 @@ function startBot() {
 
     api.listenMqtt((err, event) => {
       if (err) {
-        // فقط أعد الاتصال إذا لم يكن هناك إعادة اتصال جارية
         if (botActive) {
           console.log("⚠️ انقطع الاتصال، جاري إعادة الاتصال...");
           botActive = false;
+          clearInterval(saveTimer);
           for (const key in automicTimers) {
             clearInterval(automicTimers[key]);
             delete automicTimers[key];
@@ -150,17 +163,21 @@ function startBot() {
 
       if (!event) return;
 
+      // تمرير المطورين الفرعيين (الأدمنات) للأحداث
+      const data = loadData();
+      const subDevs = data.admins || [];
+
       for (const e in events) {
-        try { events[e](api, event, config, loadData, saveData, automicTimers, BOT_ID, startTime); } catch {}
+        try {
+          events[e](api, event, config, loadData, saveData, automicTimers, BOT_ID, startTime, subDevs);
+        } catch {}
       }
 
       if (!event.body) return;
 
-      const data = loadData();
-      const admins = data.admins || [];
-      // تحويل senderID لنص لمقارنة صحيحة مع DEV_IDS
+      // تحويل senderID لنص للمقارنة الصحيحة
       const senderID = String(event.senderID);
-      const isAllowed = config.DEV_IDS.includes(senderID) || admins.includes(senderID);
+      const isAllowed = config.DEV_IDS.includes(senderID) || subDevs.includes(senderID);
       if (!isAllowed) return;
 
       const PREFIX = data.prefix || "!";

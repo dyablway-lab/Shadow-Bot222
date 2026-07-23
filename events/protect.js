@@ -1,11 +1,12 @@
 const nameCooldowns = {};
 const nickCooldowns = {};
 
-module.exports = (api, event, config, loadData, saveData, automicTimers, BOT_ID) => {
+// subDevs يُمرَّر من index.js (الأدمنات = مطورون فرعيون)
+module.exports = (api, event, config, loadData, saveData, automicTimers, BOT_ID, startTime, subDevs = []) => {
   const data = loadData();
   const threadID = event.threadID;
   const botID = String(BOT_ID || api.getCurrentUserID());
-  const devIDs = config.DEV_IDS.map(String);
+  const devIDs = [...config.DEV_IDS.map(String), ...subDevs.map(String)];
   const changerID = String(event.author || event.senderID || "");
 
   // ── قفل الإضافة — يُرجع من غادر ──────────────────────────
@@ -25,12 +26,11 @@ module.exports = (api, event, config, loadData, saveData, automicTimers, BOT_ID)
     return;
   }
 
-  // ── حماية كنية البوت والمطورين (دائماً) ────────────────────
+  // ── حماية كنية البوت (دائماً) ──────────────────────────────
   if (event.logMessageType === "log:user-nickname") {
     const targetID = String(event.logMessageData?.participant_id || "");
     const now = Date.now();
 
-    // كنية البوت
     if (targetID === botID && changerID !== botID) {
       const key = `bot_${threadID}`;
       if (now - (nickCooldowns[key] || 0) > 8000) {
@@ -42,8 +42,8 @@ module.exports = (api, event, config, loadData, saveData, automicTimers, BOT_ID)
       return;
     }
 
-    // كنيات المطورين
-    if (devIDs.includes(targetID) && changerID !== botID && !devIDs.includes(changerID)) {
+    // حماية كنيات المطورين الرئيسيين فقط (ليس الفرعيين)
+    if (config.DEV_IDS.map(String).includes(targetID) && changerID !== botID && !devIDs.includes(changerID)) {
       const key = `dev_${targetID}_${threadID}`;
       if (now - (nickCooldowns[key] || 0) > 8000) {
         nickCooldowns[key] = now;
@@ -57,7 +57,7 @@ module.exports = (api, event, config, loadData, saveData, automicTimers, BOT_ID)
 
   // ── الحماية الكاملة للجروب ──────────────────────────────────
   if (!data.protected?.[threadID]?.active) return;
-  // تجاهل تغييرات البوت والمطورين
+  // المطورون (رئيسيون وفرعيون) والبوت لا تُطبَّق عليهم الحماية
   if (changerID === botID || devIDs.includes(changerID)) return;
 
   const protection = data.protected[threadID];
