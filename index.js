@@ -59,17 +59,33 @@ function trackMsg(threadID, msgID) {
 let botActive = false;
 let retryDelay = 5000;
 
+function loadAppState() {
+  // Railway / أي استضافة: ضع محتوى appState.json كاملاً في متغير APPSTATE
+  if (process.env.APPSTATE) {
+    try {
+      return JSON.parse(process.env.APPSTATE);
+    } catch (e) {
+      console.log("❌ خطأ في قراءة متغير APPSTATE:", e.message);
+    }
+  }
+  // Replit: يقرأ من الملف مباشرة
+  try {
+    return JSON.parse(fs.readFileSync("appState.json", "utf8"));
+  } catch (e) {
+    console.log("❌ فشل قراءة appState.json:", e.message);
+    return null;
+  }
+}
+
 function startBot() {
   // منع تشغيل جلسة ثانية إذا الأولى ما تزال حية
   if (botActive) return;
   botActive = true;
 
-  let appState;
-  try {
-    appState = JSON.parse(fs.readFileSync("appState.json", "utf8"));
-  } catch (e) {
-    console.log("❌ فشل قراءة appState.json:", e.message);
+  const appState = loadAppState();
+  if (!appState) {
     botActive = false;
+    console.log("⚠️ على Railway: أضف متغير APPSTATE بمحتوى appState.json");
     return;
   }
 
