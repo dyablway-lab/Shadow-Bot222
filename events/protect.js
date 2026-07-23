@@ -1,14 +1,14 @@
-const cooldowns = {};
+const nameCooldowns = {};
 const nickCooldowns = {};
 
 module.exports = (api, event, config, loadData, saveData, automicTimers, BOT_ID) => {
   const data = loadData();
   const threadID = event.threadID;
   const botID = String(BOT_ID || api.getCurrentUserID());
-  const devID = String(config.DEV_ID);
+  const devIDs = config.DEV_IDS.map(String);
   const changerID = String(event.author || event.senderID || "");
 
-  // قفل الإضافة — re-add anyone who leaves
+  // ── قفل الإضافة — يُرجع من غادر ──────────────────────────
   if (event.logMessageType === "log:unsubscribe") {
     if (data.locked?.[threadID]) {
       const leftID = String(
@@ -25,11 +25,12 @@ module.exports = (api, event, config, loadData, saveData, automicTimers, BOT_ID)
     return;
   }
 
-  // Protect bot and dev nicknames (always, regardless of protection toggle)
+  // ── حماية كنية البوت والمطورين (دائماً) ────────────────────
   if (event.logMessageType === "log:user-nickname") {
     const targetID = String(event.logMessageData?.participant_id || "");
     const now = Date.now();
 
+    // كنية البوت
     if (targetID === botID && changerID !== botID) {
       const key = `bot_${threadID}`;
       if (now - (nickCooldowns[key] || 0) > 8000) {
@@ -41,41 +42,49 @@ module.exports = (api, event, config, loadData, saveData, automicTimers, BOT_ID)
       return;
     }
 
-    if (targetID === devID && changerID !== botID && changerID !== devID) {
-      const key = `dev_${threadID}`;
+    // كنيات المطورين
+    if (devIDs.includes(targetID) && changerID !== botID && !devIDs.includes(changerID)) {
+      const key = `dev_${targetID}_${threadID}`;
       if (now - (nickCooldowns[key] || 0) > 8000) {
         nickCooldowns[key] = now;
         setTimeout(() => {
-          try { api.setNickname(config.DEV_NICK, threadID, devID); } catch {}
+          try { api.setNickname(config.DEV_NICK, threadID, targetID); } catch {}
         }, 1500);
       }
       return;
     }
   }
 
-  // Full group protection
+  // ── الحماية الكاملة للجروب ──────────────────────────────────
   if (!data.protected?.[threadID]?.active) return;
-  if (changerID === devID || changerID === botID) return;
+  // تجاهل تغييرات البوت والمطورين
+  if (changerID === botID || devIDs.includes(changerID)) return;
 
   const protection = data.protected[threadID];
   const now = Date.now();
-  if (now - (cooldowns[threadID] || 0) < 4000) return;
 
+  // حماية اسم الجروب
   if (event.logMessageType === "log:thread-name") {
+    if (now - (nameCooldowns[threadID] || 0) < 4000) return;
     const newName = event.logMessageData?.name;
     const oldName = protection.threadName;
     if (newName && newName !== oldName) {
-      cooldowns[threadID] = now;
-      api.gcname(oldName, threadID).catch(() => {});
+      nameCooldowns[threadID] = now;
+      try { api.gcname(oldName, threadID); } catch {}
     }
+    return;
   }
 
+  // حماية الكنيات
   if (event.logMessageType === "log:user-nickname") {
     const targetID = String(event.logMessageData?.participant_id || "");
+    const key = `nick_${targetID}_${threadID}`;
+    if (now - (nickCooldowns[key] || 0) < 4000) return;
+
     const oldNick = protection.nicknames?.[targetID] ?? "";
-    const newNick = event.logMessageData?.nickname ?? "";
+    const newNick = String(event.logMessageData?.nickname ?? "");
     if (newNick !== oldNick) {
-      cooldowns[threadID] = now;
+      nickCooldowns[key] = now;
       setTimeout(() => {
         try { api.setNickname(oldNick, threadID, targetID); } catch {}
       }, 1500);
